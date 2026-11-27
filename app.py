@@ -29,6 +29,7 @@ from data_loader import (
     detect_intervals,
     SERIES_TAG,
 )
+import plan as training_plan
 
 # ---------------------------------------------------------------------------
 # Data loading (once at startup)
@@ -1055,6 +1056,33 @@ app.layout = dbc.Container([
         ),
         dbc.Tab(
             dbc.Container([
+                html.Div(id="plan-header"),
+                dbc.Tabs([
+                    dbc.Tab(dbc.Container([
+                        dbc.Row([
+                            dbc.Col(dbc.Button("←", id="plan-week-prev", color="secondary", outline=True), width="auto"),
+                            dbc.Col(dcc.Dropdown(id="plan-week-select", clearable=False), md=8),
+                            dbc.Col(dbc.Button("→", id="plan-week-next", color="secondary", outline=True), width="auto"),
+                        ], className="g-2 mb-3 align-items-center"),
+                        dcc.Loading(html.Div(id="plan-week-content"), color=ACCENT, type="dot"),
+                    ], fluid=True, className="pt-3 px-0"), label="Semana", tab_id="plan-sub-week"),
+                    dbc.Tab(dbc.Container([
+                        dbc.Row([dbc.Col(dcc.Dropdown(id="plan-month-select", clearable=False), md=4)], className="mb-3"),
+                        html.Div(id="plan-month-content"),
+                        html.Div(id="plan-day-detail"),
+                    ], fluid=True, className="pt-3 px-0"), label="Mes", tab_id="plan-sub-month"),
+                    dbc.Tab(dbc.Container(html.Div(id="plan-blocks-content"), fluid=True, className="pt-3 px-0"),
+                            label="Bloques", tab_id="plan-sub-blocks"),
+                    dbc.Tab(dbc.Container(html.Div(id="plan-race-content"), fluid=True, className="pt-3 px-0"),
+                            label="Carrera", tab_id="plan-sub-race"),
+                    dbc.Tab(dbc.Container(html.Div(id="plan-ref-content"), fluid=True, className="pt-3 px-0"),
+                            label="Referencia", tab_id="plan-sub-ref"),
+                ], id="plan-subtabs", active_tab="plan-sub-week"),
+            ], fluid=True, className="pt-3"),
+            label="Plan de Entrenamiento", tab_id="tab-plan",
+        ),
+        dbc.Tab(
+            dbc.Container([
                 dbc.Row([dbc.Col([
                     html.Label("Selecciona actividad:",
                                style={"color": TEXT, "fontWeight": "600"}),
@@ -1206,6 +1234,90 @@ def update_dynamics(slider_value, dist_range, tag_filter, _tags_version):
 )
 def update_fitness(_slider_value, _dist_range):
     return build_fitness()
+
+
+# ── Plan de entrenamiento (plan.py; datos en fit_raw/training_plan.json, se relee en cada llamada) ──
+
+@app.callback(
+    Output("plan-header", "children"),
+    Output("plan-blocks-content", "children"),
+    Output("plan-race-content", "children"),
+    Output("plan-ref-content", "children"),
+    Input("main-tabs", "active_tab"),
+)
+def update_plan_static(active_tab):
+    if active_tab != "tab-plan":
+        return no_update, no_update, no_update, no_update
+    plan = training_plan.load_plan()
+    if plan is None:
+        return training_plan.no_plan_message(), None, None, None
+    return (training_plan.build_header(plan), training_plan.build_blocks(plan),
+            training_plan.build_race(plan), training_plan.build_reference(plan))
+
+
+@app.callback(
+    Output("plan-week-select", "options"),
+    Output("plan-week-select", "value"),
+    Output("plan-month-select", "options"),
+    Output("plan-month-select", "value"),
+    Input("main-tabs", "active_tab"),
+    Input("plan-week-prev", "n_clicks"),
+    Input("plan-week-next", "n_clicks"),
+    State("plan-week-select", "value"),
+    State("plan-month-select", "value"),
+)
+def update_plan_selectors(active_tab, _prev, _next, week_value, month_value):
+    plan = training_plan.load_plan()
+    if plan is None:
+        return [], None, [], None
+    options = training_plan.week_options(plan)
+    values = [o["value"] for o in options]
+    week = week_value if week_value in values else training_plan.default_week(plan)
+    if ctx.triggered_id in ("plan-week-prev", "plan-week-next"):
+        step = -1 if ctx.triggered_id == "plan-week-prev" else 1
+        week = values[max(0, min(len(values) - 1, values.index(week) + step))]
+    m_options = training_plan.month_options(plan)
+    m_values = [o["value"] for o in m_options]
+    month = month_value if month_value in m_values else training_plan.default_month(plan)
+    return options, week, m_options, month
+
+
+@app.callback(
+    Output("plan-week-content", "children"),
+    Input("plan-week-select", "value"),
+    Input("main-tabs", "active_tab"),
+)
+def update_plan_week(week_start, active_tab):
+    if active_tab != "tab-plan" or not week_start:
+        return no_update
+    plan = training_plan.load_plan()
+    return training_plan.build_week(plan, week_start, sessions_df) if plan else None
+
+
+@app.callback(
+    Output("plan-month-content", "children"),
+    Input("plan-month-select", "value"),
+    Input("main-tabs", "active_tab"),
+)
+def update_plan_month(month_key, active_tab):
+    if active_tab != "tab-plan" or not month_key:
+        return no_update
+    plan = training_plan.load_plan()
+    return training_plan.build_month(plan, month_key, sessions_df) if plan else None
+
+
+@app.callback(
+    Output("plan-day-detail", "children"),
+    Input({"type": "plan-day", "index": ALL}, "n_clicks"),
+    Input("plan-month-select", "value"),
+    prevent_initial_call=True,
+)
+def show_plan_day(clicks, _month):
+    trig = ctx.triggered_id
+    if not isinstance(trig, dict) or not any(clicks):
+        return None  # month changed (or nothing clicked): clear the detail card
+    plan = training_plan.load_plan()
+    return training_plan.build_day_detail(plan, trig["index"], sessions_df) if plan else None
 
 
 @app.callback(

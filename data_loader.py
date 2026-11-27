@@ -95,6 +95,58 @@ def hr_zone(hr: float, max_hr: float, rest_hr: float = REST_HR) -> int:
     return 5
 
 
+# Elevation correction: GPX files (e.g. exported from Strava, which corrects altitude with its own
+# elevation model) dropped in fit_raw/elevation_gpx/ replace the altitude of the activity they cover
+# (matched by time). The .fit files are never modified; the correction is applied while loading.
+ELEVATION_GPX_DIR = Path(os.environ.get("ELEVATION_GPX_DIR", FIT_DIR / "elevation_gpx"))
+GPX_MIN_COVERAGE = 0.8  # share of an activity's records that must fall inside the GPX time span
+
+
+def _read_gpx_elevation(path):
+    """Return (timestamps ns int64 array, elevations array) of the track points with time and elevation."""
+    times, eles = [], []
+    for pt in ET.parse(path).getroot().iter():
+        if pt.tag.rsplit("}", 1)[-1] != "trkpt":
+            continue
+        t = e = None
+        for child in pt:
+            tag = child.tag.rsplit("}", 1)[-1]
+            if tag == "time":
+                t = pd.Timestamp(child.text)
+            elif tag == "ele":
+                e = float(child.text)
+        if t is not None and e is not None:
+            times.append(t.tz_convert(None) if t.tzinfo else t)  # FIT timestamps are naive UTC
+            eles.append(e)
+    ts = pd.Series(pd.to_datetime(times)).astype("datetime64[ns]").astype("int64").to_numpy()
+    return ts, np.asarray(eles, dtype=float)
+
+
+def _apply_gpx_elevation(records_df: pd.DataFrame) -> pd.DataFrame:
+    """Replace altitude_m of the activities covered (by time) by a GPX in ELEVATION_GPX_DIR."""
+    if not ELEVATION_GPX_DIR.is_dir():
+        return records_df
+    rec_ns = records_df["timestamp"].astype("datetime64[ns]").astype("int64")
+    for path in sorted(ELEVATION_GPX_DIR.glob("*.gpx")):
+        try:
+            ts, ele = _read_gpx_elevation(path)
+        except Exception as e:
+            print(f"[WARNING] Could not read GPX '{path.name}': {e}")
+            continue
+        if len(ts) < 2:
+            continue
+        order = np.argsort(ts)
+        ts, ele = ts[order], ele[order]
+        slack = 60 * 10**9
+        inside = (rec_ns >= ts[0] - slack) & (rec_ns <= ts[-1] + slack)
+        for act, idx in records_df[inside].groupby("activity").groups.items():
+            if len(idx) / (records_df["activity"] == act).sum() < GPX_MIN_COVERAGE:
+                continue
+            records_df.loc[idx, "altitude_m"] = np.interp(rec_ns.loc[idx].to_numpy(), ts, ele)
+            print(f"  Elevation of '{act}' corrected from {path.name}")
+    return records_df
+
+
 def load_all_data():
     """
     Parse all .fit files and return (sessions_df, laps_df, records_df).
@@ -199,6 +251,7 @@ def load_all_data():
 
     if not records_df.empty:
         records_df["timestamp"] = pd.to_datetime(records_df["timestamp"])
+        records_df = _apply_gpx_elevation(records_df)
 
     # Compute elevation gain/loss from altitude records (WorkOutDoors omits these in session msg)
     if not records_df.empty and not sessions_df.empty:
@@ -502,7 +555,22 @@ def detect_intervals(act_records: pd.DataFrame):
     return reps, summary
 
 
-_APPLE_HEALTH_XML = FIT_DIR / "apple_health_export" / "exportación.xml"
+def _find_health_xml():
+    """Locate the Apple Health export XML inside fit_raw/apple_health_export/.
+
+    The file is normally called "exportación.xml" (or "export.xml" in English), but the accent is
+    often mangled when the folder travels between macOS, OneDrive and Windows (e.g. "exportacio╠ün.xml"),
+    so an exact-name lookup fails. Instead take the largest .xml in the folder, ignoring the
+    clinical-document export (export_cda.xml).
+    """
+    folder = FIT_DIR / "apple_health_export"
+    if not folder.is_dir():
+        return None
+    candidates = [p for p in folder.glob("*.xml") if "cda" not in p.name.lower()]
+    return max(candidates, key=lambda p: p.stat().st_size) if candidates else None
+
+
+_APPLE_HEALTH_XML = _find_health_xml()
 # CACHE_DIR lets the cache live outside a read-only data mount (e.g. in Docker)
 _APPLE_HEALTH_CACHE = Path(os.environ.get("CACHE_DIR", FIT_DIR / "apple_health_export")) / ".health_cache.pkl"
 
@@ -519,7 +587,7 @@ def load_apple_health_data():
 
     Results are cached as a pickle; the cache is invalidated when the XML changes.
     """
-    if not _APPLE_HEALTH_XML.exists():
+    if _APPLE_HEALTH_XML is None or not _APPLE_HEALTH_XML.exists():
         empty = pd.DataFrame()
         return empty, empty, empty
 

@@ -113,6 +113,7 @@ Versiones fijadas en `requirements.txt` (probadas con Python 3.13):
 | **Frecuencia Cardíaca** | Distribución por zonas Z1-Z5, FC por actividad, deriva de FC entre laps |
 | **Dinámica de Carrera** | Cadencia, oscilación vertical, tiempo de apoyo, potencia |
 | **Detalle Actividad** | Selecciona una sesión: tabla de laps, FC/ritmo por distancia, altimetría, potencia |
+| **Plan de Entrenamiento** | Plan de entrenamiento (de `fit_raw/training_plan.json`): semana a semana y calendario mensual comparados con lo realmente corrido, bloques hasta la temporada, plan de carrera y referencias. El fichero se relee en cada consulta |
 | **Etiquetas** | Asigna una o varias etiquetas a cada sesión (Entreno, Series, Carrera, Trail, Tirada larga, Recuperación) y crea etiquetas propias |
 
 ### Etiquetas
