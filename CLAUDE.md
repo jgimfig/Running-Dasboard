@@ -32,7 +32,7 @@ HR_MAX=184 HR_REST=50 python app.py   # fijar zonas de FC
 - Python 3.13 y versiones fijadas en `requirements.txt` (fitparse 1.2.0, pandas 3.0.6, numpy 2.5.4,
   dash 4.4.1, plotly 7.1.0, dbc 2.0.4, gunicorn 23).
 - No hay tests ni linter. Verifica cambios arrancando la app y mirando la pestaña afectada.
-- Nuevas actividades: copiar el `.fit` en `fit_raw/` y **reiniciar** (no hay recarga en caliente).
+- Nuevas actividades: copiar el `.fit` en `fit_raw/` y pulsar **«🔄 Recargar entrenamientos»** (cabecera). `reload_data()` en `app.py` relee los `.fit`, reasigna las globales (`sessions_df`, `laps_df`, `records_df`), recalcula zonas/rangos (`_derive_hr_zones`, `_derive_ranges`), vacía la caché de `series_info` y la página se recarga porque `app.layout = serve_layout` (función) se reconstruye en cada carga. Apple Health no se recarga (requiere reiniciar). Las globales que dependan de los datos deben recalcularse en `reload_data()`.
 - Variables de entorno: `DATA_DIR` (datos), `CACHE_DIR` (caché Apple Health), `TAGS_FILE`
   (etiquetas), `HR_MAX`, `HR_REST`.
 

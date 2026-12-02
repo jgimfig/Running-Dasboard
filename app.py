@@ -1,6 +1,7 @@
 """Running Dashboard — Dash application to analyze Garmin FIT training data."""
 
 import os
+import threading
 
 import numpy as np
 import pandas as pd
@@ -42,9 +43,6 @@ print("Loading Apple Health data…")
 hrv_df, rhr_df, vo2_df = load_apple_health_data()
 print(f"  {len(hrv_df)} HRV days | {len(rhr_df)} RHR days | {len(vo2_df)} VO2Max records")
 
-GLOBAL_MAX_HR = int(sessions_df["max_hr"].max()) if not sessions_df.empty else 200
-
-
 def _env_number(name: str):
     """Return a positive number from the environment, or None when unset/invalid."""
     try:
@@ -54,16 +52,24 @@ def _env_number(name: str):
         return None
 
 
-# HR zones use FIXED values so they do not move when the date/tag filters change.
-# Override with the HR_MAX / HR_REST environment variables (e.g. from a lab test or your watch).
-HR_MAX = int(_env_number("HR_MAX") or GLOBAL_MAX_HR)
-if _env_number("HR_REST"):
-    HR_REST = int(_env_number("HR_REST"))
-elif not rhr_df.empty:
-    _recent = rhr_df[rhr_df["day"] >= rhr_df["day"].max() - pd.Timedelta(days=90)]["resting_hr"]
-    HR_REST = int(round(_recent.median()))  # median of the last 90 days of Apple Health data
-else:
-    HR_REST = REST_HR
+def _derive_hr_zones():
+    """Set the FIXED HR limits so zones do not move when the date/tag filters change.
+
+    Override with the HR_MAX / HR_REST environment variables (e.g. from a lab test or your watch).
+    """
+    global GLOBAL_MAX_HR, HR_MAX, HR_REST
+    GLOBAL_MAX_HR = int(sessions_df["max_hr"].max()) if not sessions_df.empty else 200
+    HR_MAX = int(_env_number("HR_MAX") or GLOBAL_MAX_HR)
+    if _env_number("HR_REST"):
+        HR_REST = int(_env_number("HR_REST"))
+    elif not rhr_df.empty:
+        _recent = rhr_df[rhr_df["day"] >= rhr_df["day"].max() - pd.Timedelta(days=90)]["resting_hr"]
+        HR_REST = int(round(_recent.median()))  # median of the last 90 days of Apple Health data
+    else:
+        HR_REST = REST_HR
+
+
+_derive_hr_zones()
 print(f"  HR zones: max {HR_MAX} bpm, rest {HR_REST} bpm (Karvonen)")
 
 PLOTLY_TEMPLATE = "plotly_dark"
@@ -77,11 +83,6 @@ TEXT = "#e8e8e4"
 # ---------------------------------------------------------------------------
 # Date slider setup
 # ---------------------------------------------------------------------------
-MIN_DATE = sessions_df["start_time"].min().date() if not sessions_df.empty else None
-MAX_DATE = sessions_df["start_time"].max().date() if not sessions_df.empty else None
-TOTAL_DAYS = (MAX_DATE - MIN_DATE).days if MIN_DATE and MAX_DATE else 0
-
-
 def _make_slider_marks():
     if not MIN_DATE or not MAX_DATE:
         return {}
@@ -98,14 +99,24 @@ def _make_slider_marks():
     return marks
 
 
-SLIDER_MARKS = _make_slider_marks()
-
 DIST_MIN = 0
-DIST_MAX = int(sessions_df["distance_km"].max()) + 2 if not sessions_df.empty else 25
-DIST_MARKS = {
-    v: {"label": f"{v} km", "style": {"color": "#aaa", "fontSize": "11px"}}
-    for v in [0, 5, 10, 15, 20, DIST_MAX]
-}
+
+
+def _derive_ranges():
+    """Date/distance ranges and slider marks that depend on the loaded sessions."""
+    global MIN_DATE, MAX_DATE, TOTAL_DAYS, SLIDER_MARKS, DIST_MAX, DIST_MARKS
+    MIN_DATE = sessions_df["start_time"].min().date() if not sessions_df.empty else None
+    MAX_DATE = sessions_df["start_time"].max().date() if not sessions_df.empty else None
+    TOTAL_DAYS = (MAX_DATE - MIN_DATE).days if MIN_DATE and MAX_DATE else 0
+    SLIDER_MARKS = _make_slider_marks()
+    DIST_MAX = int(sessions_df["distance_km"].max()) + 2 if not sessions_df.empty else 25
+    DIST_MARKS = {
+        v: {"label": f"{v} km", "style": {"color": "#aaa", "fontSize": "11px"}}
+        for v in [0, 5, 10, 15, 20, DIST_MAX]
+    }
+
+
+_derive_ranges()
 
 
 def offset_to_date(offset: int):
@@ -131,6 +142,26 @@ def default_date_range():
 def series_info(name: str):
     """(reps_df, summary) of the detected work reps of one session, or (None, None). Cached: FIT data is static."""
     return detect_intervals(records_df[records_df["activity"] == name])
+
+
+_reload_lock = threading.Lock()
+
+
+def reload_data():
+    """Re-read every .fit in fit_raw/ and recompute everything derived from them.
+
+    The new data is loaded first and only then swapped in, so a failed read keeps the old data.
+    Returns the number of activities added (can be negative if files were removed).
+    """
+    global sessions_df, laps_df, records_df
+    with _reload_lock:  # one reload at a time
+        before = len(sessions_df)
+        new_sessions, new_laps, new_records = load_all_data()
+        sessions_df, laps_df, records_df = new_sessions, new_laps, new_records
+        series_info.cache_clear()  # cached by activity name from the old records
+        _derive_hr_zones()
+        _derive_ranges()
+        return len(sessions_df) - before
 
 
 def pace_labels(df):
@@ -943,218 +974,257 @@ app = dash.Dash(
 )
 server = app.server  # WSGI entry point for gunicorn (Docker)
 
-_summary_text = (
-    f"{len(sessions_df)} actividades · {sessions_df['distance_km'].sum():.0f} km · "
-    f"{MIN_DATE.strftime('%d/%m/%Y')} → {MAX_DATE.strftime('%d/%m/%Y')}"
-    if not sessions_df.empty else "Sin datos"
-)
 
-app.layout = dbc.Container([
+def serve_layout():
+    """Built on every page load, so it always reflects the currently loaded data."""
+    _summary_text = (
+        f"{len(sessions_df)} actividades · {sessions_df['distance_km'].sum():.0f} km · "
+        f"{MIN_DATE.strftime('%d/%m/%Y')} → {MAX_DATE.strftime('%d/%m/%Y')}"
+        if not sessions_df.empty else "Sin datos"
+    )
+    return dbc.Container([
 
-    # Hidden metadata element — read by date_transform.js to convert slider offsets to dates
-    html.Div(id="slider-meta",
-             **{"data-min-date": MIN_DATE.isoformat() if MIN_DATE else ""},
-             style={"display": "none"}),
+        # Hidden metadata element — read by date_transform.js to convert slider offsets to dates
+        html.Div(id="slider-meta",
+                 **{"data-min-date": MIN_DATE.isoformat() if MIN_DATE else ""},
+                 style={"display": "none"}),
 
-    # Bumped when the set of available tags changes (new custom tag)
-    dcc.Store(id="tag-options-version", data=0),
-    # Bumped when session tags change while a tag filter is active (views must be recomputed)
-    dcc.Store(id="tags-version", data=0),
+        # Bumped when the set of available tags changes (new custom tag)
+        dcc.Store(id="tag-options-version", data=0),
+        # Bumped when session tags change while a tag filter is active (views must be recomputed)
+        dcc.Store(id="tags-version", data=0),
 
-    # ── Header ──────────────────────────────────────────────────────────────
-    dbc.Row([
-        dbc.Col(html.Div([
-            html.H2("🏃 Running Dashboard",
-                    style={"color": ACCENT, "fontWeight": "700", "marginBottom": "0"}),
-            html.Small(_summary_text, style={"color": "#888"}),
-        ]), md=12),
-    ], className="py-3"),
+        # ── Header ──────────────────────────────────────────────────────────────
+        dbc.Row([
+            dbc.Col(html.Div([
+                html.H2("🏃 Running Dashboard",
+                        style={"color": ACCENT, "fontWeight": "700", "marginBottom": "0"}),
+                html.Small(_summary_text, style={"color": "#888"}),
+            ]), md=True),
+            dbc.Col([
+                dbc.Button("🔄 Recargar entrenamientos", id="reload-btn", color="success",
+                           outline=True, size="sm"),
+                dcc.Loading(
+                    html.Div(id="reload-msg", style={"color": "#aaa", "fontSize": "0.75rem",
+                                                     "marginTop": "0.25rem", "minHeight": "1.2rem"}),
+                    color=ACCENT, type="dot",
+                ),
+                # Fires a full page reload once the data has been re-read (rebuilds sliders and summary)
+                dcc.Store(id="reload-done"),
+            ], md="auto", className="text-end"),
+        ], className="py-3 align-items-center"),
 
-    # ── Date range filter ───────────────────────────────────────────────────
-    dbc.Card([
-        dbc.CardBody([
-            dbc.Row([
-                dbc.Col([
-                    html.Div([
-                        html.Span("Período: ",
-                                  style={"color": "#aaa", "fontSize": "0.82rem", "fontWeight": "500"}),
-                        html.Span(id="date-range-display",
-                                  style={"color": ACCENT, "fontWeight": "700", "fontSize": "0.82rem"}),
-                    ], className="mb-3"),
-                    dcc.RangeSlider(
-                        id="date-slider",
-                        min=0,
-                        max=TOTAL_DAYS,
-                        value=default_date_range(),  # previous + current month
-                        marks=SLIDER_MARKS,
-                        tooltip={"always_visible": False, "placement": "bottom"},
-                        updatemode="mouseup",
-                        className="mb-1",
-                    ),
-                ], md=6),
-                dbc.Col([
-                    html.Div([
-                        html.Span("Distancia: ",
-                                  style={"color": "#aaa", "fontSize": "0.82rem", "fontWeight": "500"}),
-                        html.Span(id="distance-range-display",
-                                  style={"color": ACCENT, "fontWeight": "700", "fontSize": "0.82rem"}),
-                    ], className="mb-3"),
-                    dcc.RangeSlider(
-                        id="distance-slider",
-                        min=DIST_MIN,
-                        max=DIST_MAX,
-                        step=1,
-                        value=[DIST_MIN, DIST_MAX],
-                        marks=DIST_MARKS,
-                        tooltip={"always_visible": False, "placement": "bottom"},
-                        updatemode="mouseup",
-                        className="mb-1",
-                    ),
-                ], md=3),
-                dbc.Col([
-                    html.Div(html.Span("Etiquetas: ",
-                                       style={"color": "#aaa", "fontSize": "0.82rem", "fontWeight": "500"}),
-                             className="mb-2"),
-                    dcc.Dropdown(
-                        id="tag-filter",
-                        options=[{"label": t, "value": t} for t in load_tag_state()["options"] + [UNTAGGED]],
-                        value=[],
-                        multi=True,
-                        placeholder="Todas",
-                    ),
-                ], md=3),
-            ]),
-        ], style={"padding": "1rem 1rem 2.5rem 1rem"}),
-    ], style={
-        "backgroundColor": SLIDER_BG,
-        "border": "1px solid #2a2a4a",
-        "borderRadius": "12px",
-        "marginBottom": "1rem",
-    }),
-
-    # ── Tabs ────────────────────────────────────────────────────────────────
-    dbc.Tabs([
-        dbc.Tab(
-            dcc.Loading(html.Div(id="tab-overview-content"), color=ACCENT, type="dot"),
-            label="Resumen", tab_id="tab-overview",
-        ),
-        dbc.Tab(
-            dcc.Loading(html.Div(id="tab-progression-content"), color=ACCENT, type="dot"),
-            label="Progresión", tab_id="tab-progression",
-        ),
-        dbc.Tab(
-            dcc.Loading(html.Div(id="tab-hr-content"), color=ACCENT, type="dot"),
-            label="Frecuencia Cardíaca", tab_id="tab-hr",
-        ),
-        dbc.Tab(
-            dcc.Loading(html.Div(id="tab-dynamics-content"), color=ACCENT, type="dot"),
-            label="Dinámica de Carrera", tab_id="tab-dynamics",
-        ),
-        dbc.Tab(
-            dcc.Loading(html.Div(id="tab-fitness-content"), color=ACCENT, type="dot"),
-            label="Forma Física", tab_id="tab-fitness",
-        ),
-        dbc.Tab(
-            dbc.Container([
-                html.Div(id="plan-header"),
-                dbc.Tabs([
-                    dbc.Tab(dbc.Container([
-                        dbc.Row([
-                            dbc.Col(dbc.Button("←", id="plan-week-prev", color="secondary", outline=True), width="auto"),
-                            dbc.Col(dcc.Dropdown(id="plan-week-select", clearable=False), md=8),
-                            dbc.Col(dbc.Button("→", id="plan-week-next", color="secondary", outline=True), width="auto"),
-                        ], className="g-2 mb-3 align-items-center"),
-                        dcc.Loading(html.Div(id="plan-week-content"), color=ACCENT, type="dot"),
-                    ], fluid=True, className="pt-3 px-0"), label="Semana", tab_id="plan-sub-week"),
-                    dbc.Tab(dbc.Container([
-                        dbc.Row([dbc.Col(dcc.Dropdown(id="plan-month-select", clearable=False), md=4)], className="mb-3"),
-                        html.Div(id="plan-month-content"),
-                        html.Div(id="plan-day-detail"),
-                    ], fluid=True, className="pt-3 px-0"), label="Mes", tab_id="plan-sub-month"),
-                    dbc.Tab(dbc.Container(html.Div(id="plan-blocks-content"), fluid=True, className="pt-3 px-0"),
-                            label="Bloques", tab_id="plan-sub-blocks"),
-                    dbc.Tab(dbc.Container(html.Div(id="plan-race-content"), fluid=True, className="pt-3 px-0"),
-                            label="Carrera", tab_id="plan-sub-race"),
-                    dbc.Tab(dbc.Container(html.Div(id="plan-ref-content"), fluid=True, className="pt-3 px-0"),
-                            label="Referencia", tab_id="plan-sub-ref"),
-                ], id="plan-subtabs", active_tab="plan-sub-week"),
-            ], fluid=True, className="pt-3"),
-            label="Plan de Entrenamiento", tab_id="tab-plan",
-        ),
-        dbc.Tab(
-            dbc.Container([
-                dbc.Row([dbc.Col([
-                    html.Label("Selecciona actividad:",
-                               style={"color": TEXT, "fontWeight": "600"}),
-                    dcc.Dropdown(
-                        id="activity-selector",
-                        clearable=False,
-                        style={"backgroundColor": "#1a1a3e", "color": TEXT},
-                        className="mb-3",
-                    ),
-                ], md=12)]),
-                html.Div(id="detail-kpis"),
-                # GPS track (distance → lat/lon) used by the client-side hover cursor
-                dcc.Store(id="detail-track"),
-                dcc.Store(id="detail-cursor-dummy"),
+        # ── Date range filter ───────────────────────────────────────────────────
+        dbc.Card([
+            dbc.CardBody([
                 dbc.Row([
                     dbc.Col([
-                        section_title("Mapa del recorrido"),
-                        graph_placeholder("detail-map", 430, clear_on_unhover=True),
-                    ], md=12),
-                ], className="g-3"),
-                dbc.Row([
+                        html.Div([
+                            html.Span("Período: ",
+                                      style={"color": "#aaa", "fontSize": "0.82rem", "fontWeight": "500"}),
+                            html.Span(id="date-range-display",
+                                      style={"color": ACCENT, "fontWeight": "700", "fontSize": "0.82rem"}),
+                        ], className="mb-3"),
+                        dcc.RangeSlider(
+                            id="date-slider",
+                            min=0,
+                            max=TOTAL_DAYS,
+                            value=default_date_range(),  # previous + current month
+                            marks=SLIDER_MARKS,
+                            tooltip={"always_visible": False, "placement": "bottom"},
+                            updatemode="mouseup",
+                            className="mb-1",
+                        ),
+                    ], md=6),
                     dbc.Col([
-                        section_title("FC, Ritmo y Altimetría"),
-                        graph_placeholder("detail-hr-pace", 380, clear_on_unhover=True),
-                    ], md=12),
-                ], className="g-3"),
-                dbc.Row([
-                    dbc.Col([section_title("Frecuencia cardíaca"),
-                             graph_placeholder("detail-hr", 220, clear_on_unhover=True)], md=6),
-                    dbc.Col([section_title("Ritmo"),
-                             graph_placeholder("detail-pace", 220, clear_on_unhover=True)], md=6),
-                ], className="g-3"),
-                dbc.Row([
-                    dbc.Col([section_title("Altimetría"),
-                             graph_placeholder("detail-altitude", 200, clear_on_unhover=True)], md=6),
-                    dbc.Col([section_title("D+ acumulado por km"),
-                             graph_placeholder("detail-cum-elevation", 200, clear_on_unhover=True)], md=6),
-                ], className="g-3"),
-                dbc.Row([
-                    dbc.Col([section_title("Potencia y Cadencia"),
-                             graph_placeholder("detail-power-cad", 220, clear_on_unhover=True)], md=12),
-                ], className="g-3"),
-                dbc.Row([dbc.Col([section_title("Laps"), html.Div(id="detail-laps-table")], md=12)]),
-            ], fluid=True, className="pt-3"),
-            label="Detalle Actividad", tab_id="tab-detail",
-        ),
-        dbc.Tab(
-            dbc.Container([
-                html.P("Asigna una o varias etiquetas a cada sesión y filtra por ellas desde la barra superior. "
-                       "Se listan las sesiones del período y rango de distancia seleccionados. "
-                       "Los cambios se guardan al momento.",
-                       className="text-muted mb-3", style={"fontSize": "0.9rem"}),
-                dbc.Row([
-                    dbc.Col(dbc.Input(id="new-tag-input", type="text", maxLength=MAX_TAG_LEN,
-                                      placeholder="Nueva etiqueta…", debounce=False), md=3),
-                    dbc.Col(dbc.Button("Añadir etiqueta", id="add-tag-btn", color="success",
-                                       outline=True), md="auto"),
-                    dbc.Col(html.Span(id="new-tag-msg", style={"color": "#E67E22", "fontSize": "0.85rem"}),
-                            className="d-flex align-items-center"),
-                ], className="g-2 mb-3"),
-                dcc.Loading(html.Div(id="tab-tags-content"), color=ACCENT, type="dot"),
-            ], fluid=True, className="pt-3"),
-            label="Etiquetas", tab_id="tab-tags",
-        ),
-    ], id="main-tabs", active_tab="tab-overview"),
+                        html.Div([
+                            html.Span("Distancia: ",
+                                      style={"color": "#aaa", "fontSize": "0.82rem", "fontWeight": "500"}),
+                            html.Span(id="distance-range-display",
+                                      style={"color": ACCENT, "fontWeight": "700", "fontSize": "0.82rem"}),
+                        ], className="mb-3"),
+                        dcc.RangeSlider(
+                            id="distance-slider",
+                            min=DIST_MIN,
+                            max=DIST_MAX,
+                            step=1,
+                            value=[DIST_MIN, DIST_MAX],
+                            marks=DIST_MARKS,
+                            tooltip={"always_visible": False, "placement": "bottom"},
+                            updatemode="mouseup",
+                            className="mb-1",
+                        ),
+                    ], md=3),
+                    dbc.Col([
+                        html.Div(html.Span("Etiquetas: ",
+                                           style={"color": "#aaa", "fontSize": "0.82rem", "fontWeight": "500"}),
+                                 className="mb-2"),
+                        dcc.Dropdown(
+                            id="tag-filter",
+                            options=[{"label": t, "value": t} for t in load_tag_state()["options"] + [UNTAGGED]],
+                            value=[],
+                            multi=True,
+                            placeholder="Todas",
+                        ),
+                    ], md=3),
+                ]),
+            ], style={"padding": "1rem 1rem 2.5rem 1rem"}),
+        ], style={
+            "backgroundColor": SLIDER_BG,
+            "border": "1px solid #2a2a4a",
+            "borderRadius": "12px",
+            "marginBottom": "1rem",
+        }),
 
-], fluid=True, style={"backgroundColor": PAGE_BG, "minHeight": "100vh", "padding": "0 1.5rem"})
+        # ── Tabs ────────────────────────────────────────────────────────────────
+        dbc.Tabs([
+            dbc.Tab(
+                dcc.Loading(html.Div(id="tab-overview-content"), color=ACCENT, type="dot"),
+                label="Resumen", tab_id="tab-overview",
+            ),
+            dbc.Tab(
+                dcc.Loading(html.Div(id="tab-progression-content"), color=ACCENT, type="dot"),
+                label="Progresión", tab_id="tab-progression",
+            ),
+            dbc.Tab(
+                dcc.Loading(html.Div(id="tab-hr-content"), color=ACCENT, type="dot"),
+                label="Frecuencia Cardíaca", tab_id="tab-hr",
+            ),
+            dbc.Tab(
+                dcc.Loading(html.Div(id="tab-dynamics-content"), color=ACCENT, type="dot"),
+                label="Dinámica de Carrera", tab_id="tab-dynamics",
+            ),
+            dbc.Tab(
+                dcc.Loading(html.Div(id="tab-fitness-content"), color=ACCENT, type="dot"),
+                label="Forma Física", tab_id="tab-fitness",
+            ),
+            dbc.Tab(
+                dbc.Container([
+                    html.Div(id="plan-header"),
+                    dbc.Tabs([
+                        dbc.Tab(dbc.Container([
+                            dbc.Row([
+                                dbc.Col(dbc.Button("←", id="plan-week-prev", color="secondary", outline=True), width="auto"),
+                                dbc.Col(dcc.Dropdown(id="plan-week-select", clearable=False), md=8),
+                                dbc.Col(dbc.Button("→", id="plan-week-next", color="secondary", outline=True), width="auto"),
+                            ], className="g-2 mb-3 align-items-center"),
+                            dcc.Loading(html.Div(id="plan-week-content"), color=ACCENT, type="dot"),
+                        ], fluid=True, className="pt-3 px-0"), label="Semana", tab_id="plan-sub-week"),
+                        dbc.Tab(dbc.Container([
+                            dbc.Row([dbc.Col(dcc.Dropdown(id="plan-month-select", clearable=False), md=4)], className="mb-3"),
+                            html.Div(id="plan-month-content"),
+                            html.Div(id="plan-day-detail"),
+                        ], fluid=True, className="pt-3 px-0"), label="Mes", tab_id="plan-sub-month"),
+                        dbc.Tab(dbc.Container(html.Div(id="plan-blocks-content"), fluid=True, className="pt-3 px-0"),
+                                label="Bloques", tab_id="plan-sub-blocks"),
+                        dbc.Tab(dbc.Container(html.Div(id="plan-race-content"), fluid=True, className="pt-3 px-0"),
+                                label="Carrera", tab_id="plan-sub-race"),
+                        dbc.Tab(dbc.Container(html.Div(id="plan-ref-content"), fluid=True, className="pt-3 px-0"),
+                                label="Referencia", tab_id="plan-sub-ref"),
+                    ], id="plan-subtabs", active_tab="plan-sub-week"),
+                ], fluid=True, className="pt-3"),
+                label="Plan de Entrenamiento", tab_id="tab-plan",
+            ),
+            dbc.Tab(
+                dbc.Container([
+                    dbc.Row([dbc.Col([
+                        html.Label("Selecciona actividad:",
+                                   style={"color": TEXT, "fontWeight": "600"}),
+                        dcc.Dropdown(
+                            id="activity-selector",
+                            clearable=False,
+                            style={"backgroundColor": "#1a1a3e", "color": TEXT},
+                            className="mb-3",
+                        ),
+                    ], md=12)]),
+                    html.Div(id="detail-kpis"),
+                    # GPS track (distance → lat/lon) used by the client-side hover cursor
+                    dcc.Store(id="detail-track"),
+                    dcc.Store(id="detail-cursor-dummy"),
+                    dbc.Row([
+                        dbc.Col([
+                            section_title("Mapa del recorrido"),
+                            graph_placeholder("detail-map", 430, clear_on_unhover=True),
+                        ], md=12),
+                    ], className="g-3"),
+                    dbc.Row([
+                        dbc.Col([
+                            section_title("FC, Ritmo y Altimetría"),
+                            graph_placeholder("detail-hr-pace", 380, clear_on_unhover=True),
+                        ], md=12),
+                    ], className="g-3"),
+                    dbc.Row([
+                        dbc.Col([section_title("Frecuencia cardíaca"),
+                                 graph_placeholder("detail-hr", 220, clear_on_unhover=True)], md=6),
+                        dbc.Col([section_title("Ritmo"),
+                                 graph_placeholder("detail-pace", 220, clear_on_unhover=True)], md=6),
+                    ], className="g-3"),
+                    dbc.Row([
+                        dbc.Col([section_title("Altimetría"),
+                                 graph_placeholder("detail-altitude", 200, clear_on_unhover=True)], md=6),
+                        dbc.Col([section_title("D+ acumulado por km"),
+                                 graph_placeholder("detail-cum-elevation", 200, clear_on_unhover=True)], md=6),
+                    ], className="g-3"),
+                    dbc.Row([
+                        dbc.Col([section_title("Potencia y Cadencia"),
+                                 graph_placeholder("detail-power-cad", 220, clear_on_unhover=True)], md=12),
+                    ], className="g-3"),
+                    dbc.Row([dbc.Col([section_title("Laps"), html.Div(id="detail-laps-table")], md=12)]),
+                ], fluid=True, className="pt-3"),
+                label="Detalle Actividad", tab_id="tab-detail",
+            ),
+            dbc.Tab(
+                dbc.Container([
+                    html.P("Asigna una o varias etiquetas a cada sesión y filtra por ellas desde la barra superior. "
+                           "Se listan las sesiones del período y rango de distancia seleccionados. "
+                           "Los cambios se guardan al momento.",
+                           className="text-muted mb-3", style={"fontSize": "0.9rem"}),
+                    dbc.Row([
+                        dbc.Col(dbc.Input(id="new-tag-input", type="text", maxLength=MAX_TAG_LEN,
+                                          placeholder="Nueva etiqueta…", debounce=False), md=3),
+                        dbc.Col(dbc.Button("Añadir etiqueta", id="add-tag-btn", color="success",
+                                           outline=True), md="auto"),
+                        dbc.Col(html.Span(id="new-tag-msg", style={"color": "#E67E22", "fontSize": "0.85rem"}),
+                                className="d-flex align-items-center"),
+                    ], className="g-2 mb-3"),
+                    dcc.Loading(html.Div(id="tab-tags-content"), color=ACCENT, type="dot"),
+                ], fluid=True, className="pt-3"),
+                label="Etiquetas", tab_id="tab-tags",
+            ),
+        ], id="main-tabs", active_tab="tab-overview"),
+
+    ], fluid=True, style={"backgroundColor": PAGE_BG, "minHeight": "100vh", "padding": "0 1.5rem"})
+
+
+app.layout = serve_layout
 
 
 # ---------------------------------------------------------------------------
 # Callbacks
 # ---------------------------------------------------------------------------
+
+@app.callback(
+    Output("reload-done", "data"),
+    Output("reload-msg", "children"),
+    Input("reload-btn", "n_clicks"),
+    prevent_initial_call=True,
+)
+def reload_activities(_clicks):
+    """Re-read the .fit files; the clientside callback below then reloads the page."""
+    try:
+        delta = reload_data()
+    except Exception as e:  # keep the previous data and tell the user
+        return no_update, f"Error al recargar: {e}"
+    return {"delta": delta}, f"{len(sessions_df)} actividades ({delta:+d})"
+
+
+app.clientside_callback(
+    "function(data) { if (data) { window.location.reload(); } return window.dash_clientside.no_update; }",
+    Output("reload-msg", "title"),
+    Input("reload-done", "data"),
+    prevent_initial_call=True,
+)
+
 
 @app.callback(
     Output("date-range-display", "children"),
