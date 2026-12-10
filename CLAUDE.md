@@ -101,3 +101,9 @@ en el volumen `health-cache`).
 - No toques ni borres `fit_raw/`. No commitees datos personales (`.gitignore` ya los excluye).
 - Si cambias dependencias o archivos de código, actualiza `requirements.txt`, el `Dockerfile`
   (copia solo `app.py`, `data_loader.py`, `plan.py`, `uploads.py`, `assets/`) y el `README.md`.
+
+## Producción
+
+La app corre en un VPS. `main` = producción: cambios en rama → pull request → `./deploy/deploy.sh`
+(ver README). No copies ficheros sueltos al servidor. Los datos de producción (etiquetas, subidas) están
+en el servidor, no en `fit_raw/` local. El repositorio es público: ni IP, ni dominio, ni credenciales.

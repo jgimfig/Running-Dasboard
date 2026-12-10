@@ -157,3 +157,27 @@ Desde la web: botón **«⬆️ Subir ficheros»** de la cabecera. A mano:
 - La cadencia se multiplica por 2 (Garmin registra pasos por pierna, no totales)
 - El slider de fecha solo dispara el recálculo al **soltar** el manejador (`updatemode="mouseup"`)
 - Los datos se cargan en memoria al arrancar (~120K registros GPS para 42 actividades)
+
+## Despliegue en producción
+
+`main` es lo que está en producción; al servidor no se le copian ficheros sueltos.
+
+1. Trabaja en una rama y pruébala en local.
+2. Abre un pull request y fusiónalo en `main`.
+3. Despliega desde el Mac: `./deploy/deploy.sh`
+
+`deploy.sh` guarda una copia de etiquetas y plan en el servidor (`~/backups`), actualiza el código, construye
+la imagen y comprueba que responde; si no, vuelve a la imagen anterior.
+
+**Configuración:** copia `deploy/env.example` como `deploy/.env` y pon tu servidor.
+
+**Copias de seguridad:** los datos subidos y las etiquetas viven en el servidor. `./deploy/install-backup.sh`
+programa en macOS una copia semanal en `~/Backups/running-vps` (actividades, GPX, Apple Health, etiquetas,
+plan y configuración); `./deploy/backup.sh --force` la hace al momento. Se conservan las 8 últimas.
+Para restaurar, copia de vuelta con `rsync` la carpeta que quieras a `~/apps/` en el servidor.
+
+**Prueba de humo:**
+
+```bash
+docker build -t running-dashboard . && docker run --rm -v "$PWD/tests:/tests:ro" --entrypoint python running-dashboard /tests/smoke.py
+```

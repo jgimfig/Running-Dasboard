@@ -10,3 +10,6 @@ activity_tags.json
 __pycache__/
 *.pyc
 .DS_Store
+
+# Configuración local del despliegue (servidor)
+deploy/.env
