@@ -79,7 +79,7 @@ docker compose down           # parar
   `health-cache` y los siguientes arranques tardan ~10 s.
 - Se sirve con `gunicorn` (1 worker, 4 threads). Variables de entorno: `DATA_DIR` (por defecto `/data`)
   y `CACHE_DIR` (por defecto `/cache`).
-- Para llevarlo a otra máquina: copia `app.py`, `data_loader.py`, `assets/`, `requirements.txt`,
+- Para llevarlo a otra máquina: copia `app.py`, `data_loader.py`, `plan.py`, `uploads.py`, `assets/`, `requirements.txt`,
   `Dockerfile`, `docker-compose.yml`, `.dockerignore` y tu carpeta `fit_raw/`, y ejecuta el mismo comando.
 
 ## Dependencias
@@ -114,6 +114,7 @@ Versiones fijadas en `requirements.txt` (probadas con Python 3.13):
 | **Dinámica de Carrera** | Cadencia, oscilación vertical, tiempo de apoyo, potencia |
 | **Detalle Actividad** | Selecciona una sesión: tabla de laps, FC/ritmo por distancia, altimetría, potencia |
 | **Botón «🔄 Recargar entrenamientos»** (cabecera) | Vuelve a leer los `.fit` de `fit_raw/` (y los GPX de altitud) sin reiniciar la app y recarga la página; tarda ~45 s y muestra cuántas actividades se han añadido. No recarga Apple Health ni el plan (este último ya se relee solo) |
+| **Botón «⬆️ Subir ficheros»** (cabecera) | Sube desde el dispositivo actividades `.fit`, GPX de altitud o `training_plan.json` (máx. 20 MB por fichero), recarga los datos y la página. Nunca sobrescribe una actividad: si el nombre ya existe añade «(2)», y si es el mismo fichero lo ignora. El plan anterior se guarda como `training_plan.json.bak`. El XML de Apple Health no se puede subir así |
 | **Plan de Entrenamiento** | Plan de entrenamiento (de `fit_raw/training_plan.json`): semana a semana y calendario mensual comparados con lo realmente corrido, bloques hasta la temporada, plan de carrera y referencias. El fichero se relee en cada consulta |
 | **Etiquetas** | Asigna una o varias etiquetas a cada sesión (Entreno, Series, Carrera, Trail, Tirada larga, Recuperación) y crea etiquetas propias |
 
@@ -137,6 +138,8 @@ ritmo constante en el primer/último tramo. Si no hay al menos 2 repeticiones (r
 - Los parámetros están al principio de la sección «Interval detection» de `data_loader.py`.
 
 ## Añadir nuevas actividades
+
+Desde la web: botón **«⬆️ Subir ficheros»** de la cabecera. A mano:
 
 1. Exporta el fichero `.fit` desde Garmin Connect o WorkOutDoors
 2. Cópialo en la carpeta `fit_raw/`

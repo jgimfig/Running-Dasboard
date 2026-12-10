@@ -17,6 +17,7 @@ Forma física (Apple Health), Detalle Actividad y Etiquetas. Todo se carga **en 
 | `app.py` (~1.750 líneas) | Constantes y tema, filtros (`filter_sessions`/`filter_all`), builders `build_overview/progression/hr/dynamics/fitness/tags_table`, layout, callbacks, `server = app.server` para gunicorn |
 | `assets/custom.css`, `date_transform.js`, `detail_cursor.js` | Estilos y JS auxiliar (Dash los sirve automáticamente) |
 | `plan.py` | Pestaña **Plan**: lee `fit_raw/training_plan.json` (`PLAN_FILE` para cambiar la ruta; se relee en cada callback, sin reiniciar), construye semana/mes/bloques/carrera/referencia y cruza el plan con las sesiones reales. Callbacks `update_plan_*` / `show_plan_day` en `app.py` (ids `plan-*`; días del calendario = pattern-matching `{"type":"plan-day"}`). El plan lo mantiene el entrenador (ver `../CLAUDE.md`). |
+| `uploads.py` | Botón «⬆️ Subir ficheros»: valida y guarda `.fit`, GPX y `training_plan.json` (callback `upload_files` en `app.py`) |
 | `fit_raw/` | Datos (gitignored): `.fit`, `activity_tags.json`, `apple_health_export/` |
 | `Dockerfile`, `docker-compose.yml`, `.dockerignore` | Despliegue; la imagen solo lleva código, `fit_raw` se monta en `/data` |
 | `start.sh` | Crea `.venv`, instala dependencias y lanza `python app.py` |
@@ -99,4 +100,4 @@ en el volumen `health-cache`).
   (`CARD_BG`, `PAGE_BG`, `ACCENT`…). Textos de la UI en español.
 - No toques ni borres `fit_raw/`. No commitees datos personales (`.gitignore` ya los excluye).
 - Si cambias dependencias o archivos de código, actualiza `requirements.txt`, el `Dockerfile`
-  (copia solo `app.py`, `data_loader.py`, `assets/`) y el `README.md`.
+  (copia solo `app.py`, `data_loader.py`, `plan.py`, `uploads.py`, `assets/`) y el `README.md`.

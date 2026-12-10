@@ -2,6 +2,7 @@
 
 import os
 import threading
+import time
 
 import numpy as np
 import pandas as pd
@@ -31,6 +32,7 @@ from data_loader import (
     SERIES_TAG,
 )
 import plan as training_plan
+from uploads import save_upload
 
 # ---------------------------------------------------------------------------
 # Data loading (once at startup)
@@ -145,6 +147,8 @@ def series_info(name: str):
 
 
 _reload_lock = threading.Lock()
+# Result of the last upload, shown once after the page reloads (single user, single worker)
+_upload_report = []
 
 
 def reload_data():
@@ -982,6 +986,8 @@ def serve_layout():
         f"{MIN_DATE.strftime('%d/%m/%Y')} → {MAX_DATE.strftime('%d/%m/%Y')}"
         if not sessions_df.empty else "Sin datos"
     )
+    report = [html.Div(line) for line in _upload_report]
+    _upload_report.clear()
     return dbc.Container([
 
         # Hidden metadata element — read by date_transform.js to convert slider offsets to dates
@@ -1002,10 +1008,17 @@ def serve_layout():
                 html.Small(_summary_text, style={"color": "#888"}),
             ]), md=True),
             dbc.Col([
-                dbc.Button("🔄 Recargar entrenamientos", id="reload-btn", color="success",
-                           outline=True, size="sm"),
+                html.Div([
+                    dbc.Button("🔄 Recargar entrenamientos", id="reload-btn", color="success",
+                               outline=True, size="sm"),
+                    # No "accept" filter: iOS greys out .fit files when there is one (validated server side)
+                    dcc.Upload(
+                        dbc.Button("⬆️ Subir ficheros", color="success", outline=True, size="sm"),
+                        id="upload-files", multiple=True,
+                    ),
+                ], className="d-flex flex-wrap gap-2 justify-content-end"),
                 dcc.Loading(
-                    html.Div(id="reload-msg", style={"color": "#aaa", "fontSize": "0.75rem",
+                    html.Div(report, id="reload-msg", style={"color": "#aaa", "fontSize": "0.75rem",
                                                      "marginTop": "0.25rem", "minHeight": "1.2rem"}),
                     color=ACCENT, type="dot",
                 ),
@@ -1216,6 +1229,29 @@ def reload_activities(_clicks):
     except Exception as e:  # keep the previous data and tell the user
         return no_update, f"Error al recargar: {e}"
     return {"delta": delta}, f"{len(sessions_df)} actividades ({delta:+d})"
+
+
+@app.callback(
+    Output("reload-done", "data", allow_duplicate=True),
+    Output("reload-msg", "children", allow_duplicate=True),
+    Input("upload-files", "contents"),
+    State("upload-files", "filename"),
+    prevent_initial_call=True,
+)
+def upload_files(contents, filenames):
+    """Store the uploaded files and, if anything changed, reload the data and the page."""
+    if not contents:
+        return no_update, no_update
+    results = [save_upload(name, content) for name, content in zip(filenames, contents)]
+    lines = [message for _, message in results]
+    if not any(changed for changed, _ in results):
+        return no_update, [html.Div(line) for line in lines]
+    try:
+        reload_data()
+    except Exception as e:
+        return no_update, f"Ficheros guardados, pero error al recargar: {e}"
+    _upload_report[:] = lines
+    return {"uploaded": time.time()}, [html.Div(line) for line in lines]
 
 
 app.clientside_callback(

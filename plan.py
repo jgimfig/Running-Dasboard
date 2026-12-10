@@ -43,25 +43,30 @@ DOW = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"]
 # Loading
 # ---------------------------------------------------------------------------
 
+def parse_plan(text: str):
+    """Parse the plan JSON and fill in dates and weekly totals. Raises if it is not a valid plan."""
+    plan = json.loads(text)
+    weeks = plan["weeks"]
+    for w in weeks:
+        start = date.fromisoformat(w["start"])
+        if len(w["days"]) != 7:
+            raise ValueError(f"La semana {w['start']} no tiene 7 días")
+        for i, d in enumerate(w["days"]):
+            d["date"] = (start + timedelta(days=i)).isoformat()
+            d.setdefault("km", 0)
+            d.setdefault("dp", 0)
+            d.setdefault("z", "")
+        w["km"] = sum(d["km"] for d in w["days"])
+        w["dp"] = sum(d["dp"] for d in w["days"])
+        w["runs"] = sum(1 for d in w["days"] if d["km"] > 0)
+    plan["days"] = {d["date"]: d for w in weeks for d in w["days"]}
+    return plan
+
+
 def load_plan():
     """Return the plan dict (with dates and weekly totals filled in) or None if missing/invalid."""
     try:
-        plan = json.loads(PLAN_FILE.read_text(encoding="utf-8"))
-        weeks = plan["weeks"]
-        for w in weeks:
-            start = date.fromisoformat(w["start"])
-            if len(w["days"]) != 7:
-                raise ValueError(f"La semana {w['start']} no tiene 7 días")
-            for i, d in enumerate(w["days"]):
-                d["date"] = (start + timedelta(days=i)).isoformat()
-                d.setdefault("km", 0)
-                d.setdefault("dp", 0)
-                d.setdefault("z", "")
-            w["km"] = sum(d["km"] for d in w["days"])
-            w["dp"] = sum(d["dp"] for d in w["days"])
-            w["runs"] = sum(1 for d in w["days"] if d["km"] > 0)
-        plan["days"] = {d["date"]: d for w in weeks for d in w["days"]}
-        return plan
+        return parse_plan(PLAN_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"[WARNING] No se pudo cargar el plan ({PLAN_FILE}): {exc}")
         return None

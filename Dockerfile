@@ -10,7 +10,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py data_loader.py plan.py ./
+COPY app.py data_loader.py plan.py uploads.py ./
 COPY assets/ assets/
 
 # Run as an unprivileged user; /cache holds the Apple Health parse cache
