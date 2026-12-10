@@ -163,7 +163,7 @@ Desde la web: botón **«⬆️ Subir ficheros»** de la cabecera. A mano:
 `main` es lo que está en producción; al servidor no se le copian ficheros sueltos.
 
 1. Trabaja en una rama y pruébala en local.
-2. Abre un pull request y fusiónalo en `main`.
+2. Abre un pull request, espera a que pase la comprobación de GitHub (`.github/workflows/ci.yml`) y fusiónalo en `main`.
 3. Despliega desde el Mac: `./deploy/deploy.sh`
 
 `deploy.sh` guarda una copia de etiquetas y plan en el servidor (`~/backups`), actualiza el código, construye
