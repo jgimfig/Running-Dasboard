@@ -237,7 +237,7 @@ def kpi_card(title: str, value: str, subtitle: str = "", color: str = ACCENT):
             html.Small(subtitle, className="text-muted"),
         ]),
         style={"backgroundColor": CARD_BG, "border": "1px solid #2a2a4a", "borderRadius": "12px"},
-        className="h-100",
+        className="h-100 kpi-card",
     )
 
 
@@ -962,7 +962,7 @@ def build_tags_table(sdf):
     return dbc.Table(
         [html.Thead(html.Tr([html.Th(h) for h in ["Fecha", "Actividad", "Dist.", "Ritmo", "Etiquetas"]])),
          html.Tbody(rows)],
-        striped=True, bordered=False, hover=True, size="sm",
+        striped=True, bordered=False, hover=True, size="sm", className="tags-table",
         style={"color": TEXT, "backgroundColor": CARD_BG, "borderRadius": "8px"},
     )
 
@@ -977,6 +977,19 @@ app = dash.Dash(
     title="Running Dashboard",
 )
 server = app.server  # WSGI entry point for gunicorn (Docker)
+
+
+# Sections, in order: used by the tabs and by the dropdown that replaces them on small screens
+TAB_LABELS = {
+    "tab-overview": "Resumen",
+    "tab-progression": "Progresión",
+    "tab-hr": "Frecuencia Cardíaca",
+    "tab-dynamics": "Dinámica de Carrera",
+    "tab-fitness": "Forma Física",
+    "tab-plan": "Plan de Entrenamiento",
+    "tab-detail": "Detalle Actividad",
+    "tab-tags": "Etiquetas",
+}
 
 
 def serve_layout():
@@ -1090,26 +1103,33 @@ def serve_layout():
         }),
 
         # ── Tabs ────────────────────────────────────────────────────────────────
+        html.Div(
+            dcc.Dropdown(
+                id="tab-select", value="tab-overview", clearable=False, searchable=False, maxHeight=400,
+                options=[{"label": label, "value": tab} for tab, label in TAB_LABELS.items()],
+            ),
+            className="tab-select",
+        ),
         dbc.Tabs([
             dbc.Tab(
                 dcc.Loading(html.Div(id="tab-overview-content"), color=ACCENT, type="dot"),
-                label="Resumen", tab_id="tab-overview",
+                label=TAB_LABELS["tab-overview"], tab_id="tab-overview",
             ),
             dbc.Tab(
                 dcc.Loading(html.Div(id="tab-progression-content"), color=ACCENT, type="dot"),
-                label="Progresión", tab_id="tab-progression",
+                label=TAB_LABELS["tab-progression"], tab_id="tab-progression",
             ),
             dbc.Tab(
                 dcc.Loading(html.Div(id="tab-hr-content"), color=ACCENT, type="dot"),
-                label="Frecuencia Cardíaca", tab_id="tab-hr",
+                label=TAB_LABELS["tab-hr"], tab_id="tab-hr",
             ),
             dbc.Tab(
                 dcc.Loading(html.Div(id="tab-dynamics-content"), color=ACCENT, type="dot"),
-                label="Dinámica de Carrera", tab_id="tab-dynamics",
+                label=TAB_LABELS["tab-dynamics"], tab_id="tab-dynamics",
             ),
             dbc.Tab(
                 dcc.Loading(html.Div(id="tab-fitness-content"), color=ACCENT, type="dot"),
-                label="Forma Física", tab_id="tab-fitness",
+                label=TAB_LABELS["tab-fitness"], tab_id="tab-fitness",
             ),
             dbc.Tab(
                 dbc.Container([
@@ -1118,7 +1138,7 @@ def serve_layout():
                         dbc.Tab(dbc.Container([
                             dbc.Row([
                                 dbc.Col(dbc.Button("←", id="plan-week-prev", color="secondary", outline=True), width="auto"),
-                                dbc.Col(dcc.Dropdown(id="plan-week-select", clearable=False), md=8),
+                                dbc.Col(dcc.Dropdown(id="plan-week-select", clearable=False), xs=True, md=8),
                                 dbc.Col(dbc.Button("→", id="plan-week-next", color="secondary", outline=True), width="auto"),
                             ], className="g-2 mb-3 align-items-center"),
                             dcc.Loading(html.Div(id="plan-week-content"), color=ACCENT, type="dot"),
@@ -1136,7 +1156,7 @@ def serve_layout():
                                 label="Referencia", tab_id="plan-sub-ref"),
                     ], id="plan-subtabs", active_tab="plan-sub-week"),
                 ], fluid=True, className="pt-3"),
-                label="Plan de Entrenamiento", tab_id="tab-plan",
+                label=TAB_LABELS["tab-plan"], tab_id="tab-plan",
             ),
             dbc.Tab(
                 dbc.Container([
@@ -1184,7 +1204,7 @@ def serve_layout():
                     ], className="g-3"),
                     dbc.Row([dbc.Col([section_title("Laps"), html.Div(id="detail-laps-table")], md=12)]),
                 ], fluid=True, className="pt-3"),
-                label="Detalle Actividad", tab_id="tab-detail",
+                label=TAB_LABELS["tab-detail"], tab_id="tab-detail",
             ),
             dbc.Tab(
                 dbc.Container([
@@ -1202,7 +1222,7 @@ def serve_layout():
                     ], className="g-2 mb-3"),
                     dcc.Loading(html.Div(id="tab-tags-content"), color=ACCENT, type="dot"),
                 ], fluid=True, className="pt-3"),
-                label="Etiquetas", tab_id="tab-tags",
+                label=TAB_LABELS["tab-tags"], tab_id="tab-tags",
             ),
         ], id="main-tabs", active_tab="tab-overview"),
 
@@ -1252,6 +1272,23 @@ def upload_files(contents, filenames):
         return no_update, f"Ficheros guardados, pero error al recargar: {e}"
     _upload_report[:] = lines
     return {"uploaded": time.time()}, [html.Div(line) for line in lines]
+
+
+# Keep the small-screen dropdown and the tabs showing the same section, whichever of them changes
+app.clientside_callback(
+    """function(selected, active) {
+        const keep = window.dash_clientside.no_update;
+        const fromDropdown = window.dash_clientside.callback_context.triggered
+            .some(t => t.prop_id.startsWith("tab-select."));
+        if (fromDropdown) { return [selected === active ? keep : selected, keep]; }
+        return [keep, active === selected ? keep : active];
+    }""",
+    Output("main-tabs", "active_tab", allow_duplicate=True),
+    Output("tab-select", "value"),
+    Input("tab-select", "value"),
+    Input("main-tabs", "active_tab"),
+    prevent_initial_call=True,
+)
 
 
 app.clientside_callback(
@@ -1563,7 +1600,7 @@ def build_series_block(name):
         ], className="g-2 mb-3"),
         dbc.Table([html.Thead(html.Tr([html.Th(h) for h in ["#", "Duración", "Distancia", "Ritmo", "FC", "Descanso previo"]])),
                    html.Tbody(rows)],
-                  striped=True, bordered=False, hover=True, size="sm",
+                  striped=True, bordered=False, hover=True, size="sm", responsive=True,
                   style={"color": TEXT, "backgroundColor": CARD_BG, "borderRadius": "8px"}),
     ], fluid=True, className="mb-3")
 
@@ -1660,7 +1697,7 @@ def update_detail(selected_activity):
             [html.Thead(html.Tr([html.Th(h) for h in
                                  ["Lap", "Dist.", "Tiempo", "Ritmo", "FC media", "FC máx", "Cadencia", "Potencia", "D+", "D-"]])),
              html.Tbody(rows)],
-            striped=True, bordered=False, hover=True, size="sm",
+            striped=True, bordered=False, hover=True, size="sm", responsive=True,
             style={"color": TEXT, "backgroundColor": CARD_BG, "borderRadius": "8px"},
         )
     else:

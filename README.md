@@ -104,6 +104,11 @@ Versiones fijadas en `requirements.txt` (probadas con Python 3.13):
 - **Distancia**: rango en km.
 - **Etiquetas**: selección múltiple (incluye «Sin etiqueta»); muestra las sesiones que tienen todas ellas a la vez. Vacío = todas.
 
+### Móvil
+
+En pantallas estrechas las pestañas se cambian por un desplegable, los indicadores van de dos en dos, la tabla de
+etiquetas pasa a fichas y las gráficas se adaptan (`assets/mobile.css` y `assets/mobile.js`).
+
 ### Tabs
 
 | Tab | Contenido |

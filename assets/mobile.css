@@ -1,0 +1,53 @@
+/* Ajustes para móvil y tablet. En pantallas grandes no cambia nada salvo ocultar el desplegable. */
+.tab-select { display: none; }
+
+@media (max-width: 991.98px) {
+    /* Un desplegable en lugar de las pestañas principales */
+    .tab-select { display: block; margin-bottom: 0.5rem; }
+    .tab-select .dash-dropdown-grid-container { border-color: #52b788 !important; font-weight: 600; }
+    ul#main-tabs { display: none; }
+}
+
+@media (max-width: 767.98px) {
+    /* Menos margen lateral */
+    .container-fluid { padding-left: 0.75rem !important; padding-right: 0.75rem !important; }
+    .container-fluid .container-fluid { padding-left: 0 !important; padding-right: 0 !important; }
+
+    /* Filtros: las marcas de los sliders se pisan y las cajas numéricas no aportan
+       (el rango elegido ya se muestra encima) */
+    .dash-slider-mark, .dash-slider-dot, .dash-range-slider-input { display: none !important; }
+
+    /* Indicadores de dos en dos */
+    .row > [class*="col"]:has(> .kpi-card) { flex: 0 0 50%; max-width: 50%; margin-bottom: 0.5rem; }
+    .kpi-card .card-body { padding: 0.7rem; }
+    .kpi-card h3 { font-size: 1.25rem; }
+
+    /* Tarjetas de gráficas (nada puede ensanchar la página) */
+    .card:has(.dash-graph) > .card-body { padding: 0.25rem; }
+    .dash-graph { overflow: hidden; }
+
+    /* Subpestañas del plan en una sola fila */
+    ul#plan-subtabs { flex-wrap: nowrap; overflow-x: auto; }
+    ul#plan-subtabs .nav-link { padding: 0.45rem 0.55rem; font-size: 0.85rem; white-space: nowrap; }
+
+    /* Tablas de vueltas y series: desplazamiento lateral */
+    .table-responsive { font-size: 0.8rem; white-space: nowrap; }
+
+    /* Tabla de etiquetas: una ficha por actividad */
+    .tags-table, .tags-table tbody { display: block; }
+    .tags-table thead { display: none; }
+    .tags-table tr {
+        display: grid; grid-template-columns: auto auto 1fr; column-gap: 0.75rem;
+        grid-template-areas: "name name name" "date dist pace" "tags tags tags";
+        padding: 0.5rem 0; border-bottom: 1px solid #2a2a4a;
+    }
+    .tags-table td {
+        border: 0 !important; padding: 0.1rem 0.4rem !important; min-width: 0 !important;
+        background: transparent !important; box-shadow: none !important;
+    }
+    .tags-table td:nth-child(1) { grid-area: date; font-size: 0.8rem; }
+    .tags-table td:nth-child(2) { grid-area: name; font-weight: 600; }
+    .tags-table td:nth-child(3) { grid-area: dist; font-size: 0.8rem; }
+    .tags-table td:nth-child(4) { grid-area: pace; font-size: 0.8rem; }
+    .tags-table td:nth-child(5) { grid-area: tags; margin-top: 0.3rem; }
+}
