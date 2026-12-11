@@ -1,23 +1,25 @@
-# CLAUDE.md — Running Dashboard (parte técnica)
+# CLAUDE.md — Running Dashboard
 
-Guía técnica de la app. El rol de entrenador, el perfil del corredor y cómo interpretar los
-entrenos están en `../CLAUDE.md`. Uso de la app y funcionalidades: `README.md`.
+Guía técnica de la app. Uso y funcionalidades: `README.md`.
 
 ## Qué es
 
 Dashboard web (Dash 4 + Plotly + dash-bootstrap-components, tema oscuro) que parsea los `.fit` de
 `fit_raw/` y los muestra en pestañas: Resumen, Progresión, Frecuencia Cardíaca, Dinámica de Carrera,
-Forma física (Apple Health), Detalle Actividad y Etiquetas. Todo se carga **en memoria al arrancar**.
+Forma física (Apple Health), Plan, Detalle Actividad y Etiquetas. Todo se carga **en memoria al arrancar**.
 
 ## Estructura
 
 | Archivo | Contenido |
 |---------|-----------|
 | `data_loader.py` | Parser (`fitparse`) → DataFrames; zonas Karvonen; etiquetas (JSON); detección de series (Otsu); lector de Apple Health con caché pickle |
-| `app.py` (~1.750 líneas) | Constantes y tema, filtros (`filter_sessions`/`filter_all`), builders `build_overview/progression/hr/dynamics/fitness/tags_table`, layout, callbacks, `server = app.server` para gunicorn |
+| `app.py` (~2.000 líneas) | Constantes y tema, filtros (`filter_sessions`/`filter_all`), builders `build_overview/progression/hr/dynamics/fitness/tags_table`, `TAB_LABELS`, layout, callbacks, `server = app.server` para gunicorn |
 | `assets/custom.css`, `date_transform.js`, `detail_cursor.js` | Estilos y JS auxiliar (Dash los sirve automáticamente) |
-| `plan.py` | Pestaña **Plan**: lee `fit_raw/training_plan.json` (`PLAN_FILE` para cambiar la ruta; se relee en cada callback, sin reiniciar), construye semana/mes/bloques/carrera/referencia y cruza el plan con las sesiones reales. Callbacks `update_plan_*` / `show_plan_day` en `app.py` (ids `plan-*`; días del calendario = pattern-matching `{"type":"plan-day"}`). El plan lo mantiene el entrenador (ver `../CLAUDE.md`). |
+| `plan.py` | Pestaña **Plan**: lee `fit_raw/training_plan.json` (`PLAN_FILE` para cambiar la ruta; se relee en cada callback, sin reiniciar), construye semana/mes/bloques/carrera/referencia y cruza el plan con las sesiones reales. Callbacks `update_plan_*` / `show_plan_day` en `app.py` (ids `plan-*`; días del calendario = pattern-matching `{"type":"plan-day"}`). El JSON se edita fuera de la app y se sube con el botón; formato mínimo en `parse_plan` (`weeks[]` con `start` y 7 `days`). |
 | `uploads.py` | Botón «⬆️ Subir ficheros»: valida y guarda `.fit`, GPX y `training_plan.json` (callback `upload_files` en `app.py`) |
+| `assets/mobile.css`, `mobile.js` | Vista estrecha (ver «Móvil») |
+| `deploy/` | `deploy.sh`, `backup.sh`, `install-backup.sh`; `deploy/.env` (gitignored) tiene el servidor |
+| `tests/smoke.py`, `.github/workflows/ci.yml` | Prueba de humo, también en cada PR |
 | `fit_raw/` | Datos (gitignored): `.fit`, `activity_tags.json`, `apple_health_export/` |
 | `Dockerfile`, `docker-compose.yml`, `.dockerignore` | Despliegue; la imagen solo lleva código, `fit_raw` se monta en `/data` |
 | `start.sh` | Crea `.venv`, instala dependencias y lanza `python app.py` |
@@ -32,8 +34,11 @@ HR_MAX=184 HR_REST=50 python app.py   # fijar zonas de FC
 
 - Python 3.13 y versiones fijadas en `requirements.txt` (fitparse 1.2.0, pandas 3.0.6, numpy 2.5.4,
   dash 4.4.1, plotly 7.1.0, dbc 2.0.4, gunicorn 23).
-- No hay tests ni linter. Verifica cambios arrancando la app y mirando la pestaña afectada.
-- Nuevas actividades: copiar el `.fit` en `fit_raw/` y pulsar **«🔄 Recargar entrenamientos»** (cabecera). `reload_data()` en `app.py` relee los `.fit`, reasigna las globales (`sessions_df`, `laps_df`, `records_df`), recalcula zonas/rangos (`_derive_hr_zones`, `_derive_ranges`), vacía la caché de `series_info` y la página se recarga porque `app.layout = serve_layout` (función) se reconstruye en cada carga. Apple Health no se recarga (requiere reiniciar). Las globales que dependan de los datos deben recalcularse en `reload_data()`.
+- Prueba de humo (no hay más tests ni linter):
+  `docker build -t running-dashboard . && docker run --rm -v "$PWD/tests:/tests:ro" --entrypoint python running-dashboard /tests/smoke.py`.
+  Además, arranca la app y mira la pestaña afectada, también a ancho de móvil.
+- `docker compose up` publica el 8050 en toda la red local y la app no tiene login: párala al terminar.
+- Nuevas actividades: botón **«⬆️ Subir ficheros»**, o copiar el `.fit` en `fit_raw/` y pulsar **«🔄 Recargar entrenamientos»** (cabecera). `reload_data()` en `app.py` relee los `.fit`, reasigna las globales (`sessions_df`, `laps_df`, `records_df`), recalcula zonas/rangos (`_derive_hr_zones`, `_derive_ranges`), vacía la caché de `series_info` y la página se recarga porque `app.layout = serve_layout` (función) se reconstruye en cada carga. Apple Health no se recarga (requiere reiniciar). Las globales que dependan de los datos deben recalcularse en `reload_data()`.
 - Variables de entorno: `DATA_DIR` (datos), `CACHE_DIR` (caché Apple Health), `TAGS_FILE`
   (etiquetas), `HR_MAX`, `HR_REST`.
 
@@ -86,6 +91,15 @@ hrv, rhr, vo2 = dl.load_apple_health_data()
   series, vuelta) la app los trata como sesiones distintas, y hay duplicados (13-ago "Thursday Night
   Run"/"…Run 1").
 
+## Móvil
+
+- Por debajo de 992 px las pestañas se sustituyen por el desplegable `tab-select`; sus opciones salen de
+  `TAB_LABELS`, así que una pestaña nueva se añade ahí y en `dbc.Tabs`.
+- Por debajo de 768 px: `mobile.css` pone las tarjetas `kpi-card` de dos en dos, convierte `tags-table` en
+  fichas (depende del orden de sus columnas) y oculta marcas y cajas de los sliders; `mobile.js` adapta las
+  figuras Plotly (leyenda arriba, sin barras de color, arrastrar no hace zoom).
+- Tablas anchas nuevas: `dbc.Table(..., responsive=True)`.
+
 ## Apple Health: localización del XML
 
 El fichero se llama `exportacio╠ün.xml` (nombre con la tilde corrupta por macOS/OneDrive), así que no
@@ -96,7 +110,7 @@ en el volumen `health-cache`).
 
 ## Reglas al modificar
 
-- Respeta la estructura (Dash + Plotly, `app.py` / `data_loader.py` / `assets/`) y el tema oscuro
+- Respeta la estructura (Dash + Plotly, `app.py` / `data_loader.py` / `plan.py` / `uploads.py` / `assets/`) y el tema oscuro
   (`CARD_BG`, `PAGE_BG`, `ACCENT`…). Textos de la UI en español.
 - No toques ni borres `fit_raw/`. No commitees datos personales (`.gitignore` ya los excluye).
 - Si cambias dependencias o archivos de código, actualiza `requirements.txt`, el `Dockerfile`
@@ -104,6 +118,12 @@ en el volumen `health-cache`).
 
 ## Producción
 
-La app corre en un VPS. `main` = producción: cambios en rama → pull request → `./deploy/deploy.sh`
-(ver README). No copies ficheros sueltos al servidor. Los datos de producción (etiquetas, subidas) están
-en el servidor, no en `fit_raw/` local. El repositorio es público: ni IP, ni dominio, ni credenciales.
+La app corre en un VPS, detrás de un proxy Caddy con usuario y contraseña. `main` = producción:
+
+1. Rama → pull request → comprobación de GitHub en verde → fusionar.
+2. `./deploy/deploy.sh` (copia etiquetas y plan, construye, y si la app no responde vuelve a la imagen anterior).
+
+- No copies ficheros sueltos al servidor.
+- Los datos de producción (etiquetas, subidas) están en el servidor, no en el `fit_raw/` local. Copia de
+  seguridad semanal en el Mac: `deploy/backup.sh` (ver README).
+- El repositorio es público: ni IP, ni dominio, ni credenciales.
